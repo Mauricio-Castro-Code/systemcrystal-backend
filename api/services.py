@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from .order_printing import require_order_printing
 from . import route_optimization
 from .models import (
     Client,
@@ -462,6 +463,7 @@ def confirm_quotation_as_order(
         order = Order(quotation=quotation)
         order.save(folio_strategy=folio_strategy, folio_value=folio_value)
         create_initial_order_workflow(order, changed_by)
+        require_order_printing(order)
 
     return order
 
@@ -478,6 +480,7 @@ def create_order_from_note(
     order = Order(quotation=quotation)
     order.save(folio_strategy=folio_strategy, folio_value=folio_value)
     create_initial_order_workflow(order, changed_by)
+    require_order_printing(order)
     return order
 
 
@@ -517,12 +520,12 @@ def create_order_from_imported_note(
 
 @transaction.atomic
 def update_order_from_note(order: Order, note: dict) -> Order:
-    if note["logistics"]["securityDeposit"] < order.retained_deposit:
+    retained_deposit = order.retained_deposit
+    order = Order.objects.select_for_update().get(pk=order.pk)
+    if note["logistics"]["securityDeposit"] < max(retained_deposit, order.retained_deposit):
         raise ValidationError({"securityDeposit": "El depósito no puede ser menor al monto retenido. Ajusta primero el registro de costos."})
     apply_note_to_quotation(order.quotation, note)
-    # La nota cambió (cantidades, artículos, etc.): lo impreso ya no coincide.
-    order.printed_at = None
-    order.save(update_fields=["printed_at"])
+    require_order_printing(order)
     return order
 
 

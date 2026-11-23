@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .order_printing import print_status_payload
+
 from datetime import timedelta
 from urllib.parse import quote
 
@@ -176,7 +178,7 @@ def build_order_record(order, resolver=None) -> dict:
         "folderKeys": resolve_order_folder_keys(order),
         "folderLabels": resolve_order_folder_labels(order),
         "totalEstimated": quotation.total_estimated,
-        "printedAt": order.printed_at.isoformat() if order.printed_at else None,
+        **print_status_payload(order),
         "isCancelled": order.is_cancelled,
         "mapsUrl": order.maps_url or "",
         "officeClosed": order.office_closed,

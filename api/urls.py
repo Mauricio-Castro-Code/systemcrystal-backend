@@ -1,3 +1,4 @@
+from .order_printing import OrderPrintQueueView, OrderPrintPostponeView
 from .inventory_grouping import InventoryColorView, InventoryGroupingPreviewView, InventoryGroupingConfirmView
 from .inventory_excel import InventoryExcelExportView, InventoryImportPreviewView, InventoryImportConfirmView
 from django.urls import path
@@ -105,6 +106,8 @@ urlpatterns = [
     path("orders/my-route/", DriverRouteView.as_view(), name="order-my-route"),
     path("orders/my-route/optimize/", DriverRouteOptimizeView.as_view(), name="order-my-route-optimize"),
     path("orders/my-route/add-order/", DriverRouteAddOrderView.as_view(), name="order-my-route-add-order"),
+    path("orders/print-queue/", OrderPrintQueueView.as_view(), name="order-print-queue"),
+    path("orders/<str:order_id>/print-postpone/", OrderPrintPostponeView.as_view(), name="order-print-postpone"),
     path("orders/archive/", OrderArchiveListView.as_view(), name="order-archive-list"),
     path("orders/bulk-update-status/", OrderBulkStatusUpdateView.as_view(), name="order-bulk-status-update"),
     path("orders/<str:order_id>/status/", OrderStatusUpdateView.as_view(), name="order-status-update"),

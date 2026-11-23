@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .order_printing import print_status_payload, validate_print_version, require_order_printing
+
 import re
 from collections import defaultdict
 from datetime import date as calendar_date
@@ -984,24 +986,30 @@ class OrderCancelView(APIView):
 
 
 class OrderPrintStatusView(APIView):
+    permission_classes = [IsAdminOrVentas]
+
+    @transaction.atomic
     def post(self, request, order_id: str):
-        order = get_object_or_404(get_order_base_queryset(), order_id=order_id)
+        order = get_object_or_404(Order.objects.select_for_update(), order_id=order_id)
+        validate_print_version(order, request.data.get("printVersion"))
         order.printed_at = timezone.now()
         order.save(update_fields=["printed_at"])
-        return Response({"printedAt": order.printed_at.isoformat()})
+        return Response(print_status_payload(order))
 
+    @transaction.atomic
     def delete(self, request, order_id: str):
-        order = get_object_or_404(get_order_base_queryset(), order_id=order_id)
-        order.printed_at = None
-        order.save(update_fields=["printed_at"])
-        return Response({"printedAt": None})
+        order = get_object_or_404(Order.objects.select_for_update(), order_id=order_id)
+        validate_print_version(order, request.data.get("printVersion"))
+        require_order_printing(order)
+        return Response(print_status_payload(order))
 
 
 class OrderRenameView(APIView):
     permission_classes = [IsAdminUser]
 
+    @transaction.atomic
     def patch(self, request, order_id: str):
-        order = get_object_or_404(get_order_base_queryset(), order_id=order_id)
+        order = get_object_or_404(Order.objects.select_for_update(), order_id=order_id)
         new_order_id = str(request.data.get("newOrderId", "")).strip()
 
         if not new_order_id:
@@ -1018,6 +1026,7 @@ class OrderRenameView(APIView):
 
         Order.objects.filter(pk=order.pk).update(order_id=new_order_id)
         order.refresh_from_db()
+        require_order_printing(order)
         return Response(build_order_record(order))
 
 
@@ -1044,6 +1053,9 @@ class OrderPdfExportView(APIView):
 
     def get(self, request, order_id: str):
         order = get_object_or_404(get_order_base_queryset(), order_id=order_id)
+
+        if "printVersion" in request.query_params:
+            validate_print_version(order, request.query_params["printVersion"])
 
         try:
             file_bytes, filename = export_order_pdf(order)

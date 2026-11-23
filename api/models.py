@@ -453,6 +453,14 @@ class Order(TimestampedModel):
     )
     confirmed_at = models.DateTimeField(default=timezone.now)
     printed_at = models.DateTimeField(null=True, blank=True)
+    print_version = models.UUIDField(null=True, blank=True, editable=False)
+    print_required_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    print_postponed_at = models.DateTimeField(null=True, blank=True)
+    print_postponed_reason = models.CharField(max_length=500, blank=True)
+    print_postponed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="postponed_order_prints",
+    )
     is_cancelled = models.BooleanField(default=False)
     assigned_driver = models.ForeignKey(
         settings.AUTH_USER_MODEL,
