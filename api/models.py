@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import unicodedata
+
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
@@ -247,6 +249,18 @@ class ClientAddress(TimestampedModel):
         return f"{self.client.code} – {self.address_line}"
 
 
+COLOR_FAMILIES = ("Mantel para tablón", "Mantel redondo", "Cubremantel", "Servilletas", "Mantel para sombrilla", "Bandas")
+
+
+def catalog_key(value):
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    return " ".join("".join(char for char in text if not unicodedata.combining(char)).casefold().split())
+
+
+def canonical_family(value):
+    return next((name for name in COLOR_FAMILIES if catalog_key(name) == catalog_key(value)), None)
+
+
 class InventoryProduct(TimestampedModel):
     class Category(models.TextChoices):
         VAJILLA = "VAJILLA", "Vajilla"
@@ -255,6 +269,9 @@ class InventoryProduct(TimestampedModel):
         CARPAS = "CARPAS", "Carpas"
         OTROS = "OTROS", "Otros"
 
+    is_active = models.BooleanField(default=True)
+    canonical_product = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="legacy_variants")
+    canonical_color = models.ForeignKey("InventoryProductColor", null=True, blank=True, on_delete=models.PROTECT, related_name="legacy_variants")
     name = models.CharField(max_length=120)
     name_key = models.CharField(max_length=120, unique=True, editable=False)
     quantity = models.PositiveIntegerField(default=0)
@@ -268,14 +285,38 @@ class InventoryProduct(TimestampedModel):
     class Meta:
         ordering = ("name", "id")
 
+    @property
+    def requires_color(self):
+        return canonical_family(self.name) is not None
+
+    def sync_color_quantity(self):
+        self.quantity = sum(self.colors.values_list("quantity", flat=True))
+        self.save(update_fields=["quantity", "updated_at"])
+
     def save(self, *args, **kwargs):
-        self.name = str(self.name or "").strip() or "Producto sin nombre"
+        self.name = canonical_family(self.name) or str(self.name or "").strip() or "Producto sin nombre"
         self.name_key = normalize_text(self.name)
 
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         return self.name
+
+
+class InventoryProductColor(TimestampedModel):
+    product = models.ForeignKey(InventoryProduct, related_name="colors", on_delete=models.PROTECT)
+    name = models.CharField(max_length=80)
+    name_key = models.CharField(max_length=80, editable=False)
+    quantity = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("name", "id")
+        constraints = [models.UniqueConstraint(fields=("product", "name_key"), name="inventory_color_unique_name")]
+
+    def save(self, *args, **kwargs):
+        self.name = self.name.strip()
+        self.name_key = catalog_key(self.name)
+        super().save(*args, **kwargs)
 
 
 class Quotation(TimestampedModel):
@@ -344,6 +385,15 @@ class QuotationItem(models.Model):
         null=True,
         blank=True,
     )
+    inventory_color = models.ForeignKey(InventoryProductColor, null=True, blank=True, on_delete=models.PROTECT, related_name="quotation_items")
+    color = models.CharField(max_length=80, blank=True, default="")
+
+    @property
+    def display_equipment(self):
+        if self.color and not catalog_key(self.equipment).endswith(catalog_key(self.color)):
+            return f"{self.equipment} — {self.color}"
+        return self.equipment
+
     quantity = models.PositiveIntegerField(default=0)
     equipment = models.CharField(max_length=120)
     unit_price = models.DecimalField(max_digits=12, decimal_places=2, default=0)

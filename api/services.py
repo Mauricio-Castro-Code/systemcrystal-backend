@@ -110,6 +110,8 @@ def replace_equipment_items(quotation: Quotation, equipment_items: list[dict]) -
             QuotationItem(
                 quotation=quotation,
                 inventory_product_id=item.get("productId"),
+                inventory_color_id=item.get("colorId"),
+                color=item.get("color", ""),
                 quantity=item["quantity"],
                 equipment=item["equipment"],
                 unit_price=item["unitPrice"],

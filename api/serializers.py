@@ -9,6 +9,8 @@ from rest_framework import serializers
 
 from .models import (
     InventoryProduct,
+    canonical_family,
+    catalog_key,
     OrderExtraCost,
     Order,
     OrderRouteConstraint,
@@ -93,12 +95,34 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         default=InventoryProduct.Category.OTROS,
     )
 
+    requiresColor = serializers.BooleanField(source="requires_color", read_only=True)
+    isActive = serializers.BooleanField(source="is_active", read_only=True)
+    canonicalProductId = serializers.IntegerField(source="canonical_product_id", read_only=True, allow_null=True)
+    colors = serializers.SerializerMethodField()
+
+    def get_colors(self, obj):
+        return [{"id": color.pk, "name": color.name, "quantity": color.quantity} for color in obj.colors.all()]
+
+    def validate(self, attrs):
+        name = attrs.get("name", self.instance.name if self.instance else "")
+        family = canonical_family(name)
+        if self.instance and self.instance.requires_color and not family and self.instance.colors.exists():
+            raise serializers.ValidationError({"name": "Un producto con colores debe conservar su familia."})
+        if family:
+            if self.instance and not self.instance.requires_color and self.instance.quantity > 0:
+                raise serializers.ValidationError({"name": "Usa la reorganización para asignar el stock existente a colores sin perder existencias."})
+            attrs["name"] = family
+            color_quantity = sum(self.instance.colors.values_list("quantity", flat=True)) if self.instance else 0
+            # Pre-feature stock stays visible until an administrator explicitly distributes it.
+            attrs["quantity"] = self.instance.quantity if self.instance and self.instance.requires_color and self.instance.quantity != color_quantity else color_quantity
+        return attrs
+
     class Meta:
         model = InventoryProduct
-        fields = ("id", "name", "quantity", "unitPrice", "category", "highSeasonPrice", "replacementCost")
+        fields = ("id", "name", "quantity", "unitPrice", "category", "highSeasonPrice", "replacementCost", "requiresColor", "isActive", "canonicalProductId", "colors")
 
     def validate_name(self, value: str) -> str:
-        normalized_name = str(value or "").strip()
+        normalized_name = canonical_family(value) or str(value or "").strip()
 
         if not normalized_name:
             raise serializers.ValidationError("El nombre del producto es requerido.")
@@ -108,7 +132,9 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         if self.instance:
             queryset = queryset.exclude(pk=self.instance.pk)
 
-        if queryset.exists():
+        family_matches = InventoryProduct.objects.exclude(pk=self.instance.pk if self.instance else None)
+        family_exists = canonical_family(normalized_name) and any(catalog_key(name) == catalog_key(normalized_name) for name in family_matches.values_list("name", flat=True))
+        if queryset.exists() or family_exists:
             raise serializers.ValidationError("Ya existe un producto con este nombre.")
 
         return normalized_name
@@ -146,6 +172,8 @@ class QuotationEquipmentItemSerializer(serializers.Serializer):
     unitPrice = serializers.DecimalField(max_digits=12, decimal_places=2)
     total = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
     productId = serializers.IntegerField(required=False, allow_null=True, default=None)
+    colorId = serializers.IntegerField(required=False, allow_null=True, default=None)
+    color = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
 
 
 class QuotationSummarySerializer(serializers.Serializer):
@@ -256,11 +284,12 @@ class QuotationNoteSerializer(serializers.Serializer):
         requested_product_ids = {
             item["productId"] for item in equipment_items if item.get("productId")
         }
-        valid_product_ids = set(
-            InventoryProduct.objects.filter(pk__in=requested_product_ids).values_list(
-                "pk", flat=True
-            )
-        )
+        products = {product.pk: product for product in InventoryProduct.objects.filter(pk__in=requested_product_ids).prefetch_related("colors")}
+        valid_product_ids = set(products)
+        legacy_items = list(self.context.get("quotation").equipment_items.all()) if self.context.get("quotation") else []
+        legacy = {(item.inventory_product_id, item.equipment, item.color) for item in legacy_items if not item.inventory_color_id}
+        existing_lines = {(item.inventory_product_id, item.inventory_color_id, item.equipment, item.color) for item in legacy_items}
+
 
         for item in equipment_items:
             quantity = int(item["quantity"])
@@ -272,6 +301,25 @@ class QuotationNoteSerializer(serializers.Serializer):
             )
             product_id = item.get("productId")
             product_id = product_id if product_id in valid_product_ids else None
+            product = products.get(product_id)
+            color_id = item.get("colorId")
+            color_name = ""
+            if color_id:
+                registered = next((color for color in product.colors.all() if color.pk == color_id), None) if product else None
+                if not registered:
+                    raise serializers.ValidationError({"equipmentItems": "El color no pertenece al producto seleccionado."})
+                signature = (product_id, color_id, equipment, item.get("color", ""))
+                color_name = item.get("color", "") if signature in existing_lines else registered.name
+            elif product and product.requires_color:
+                if (product_id, equipment, item.get("color", "")) not in legacy:
+                    raise serializers.ValidationError({"equipmentItems": "Selecciona un color registrado para este producto."})
+                color_name = item.get("color", "")
+            elif item.get("color"):
+                if (product_id, equipment, item["color"]) not in legacy:
+                    raise serializers.ValidationError({"equipmentItems": "Selecciona un color registrado; no se permiten colores libres."})
+                color_name = item["color"]
+            if product and not product.is_active and (product_id, color_id, equipment, item.get("color", "")) not in existing_lines:
+                raise serializers.ValidationError({"equipmentItems": "Este producto ya no está activo."})
 
             if not equipment and quantity == 0 and unit_price == Decimal("0.00"):
                 continue
@@ -283,6 +331,8 @@ class QuotationNoteSerializer(serializers.Serializer):
                     "unitPrice": unit_price,
                     "total": total,
                     "productId": product_id,
+                    "colorId": color_id,
+                    "color": color_name,
                 }
             )
 

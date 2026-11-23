@@ -126,7 +126,7 @@ def note_tables(orders):
                    "Descuento", "Anticipo", "Saldo", "Enlace Maps", "ID chofer", "Registro cerrado",
                    "Confirmada", "Actualizada", "Depósito retenido", "Ingreso contable"], note_rows(orders)),
         ("Artículos", ["Folio", "ID artículo", "ID producto", "Cantidad", "Equipo", "Precio unitario", "Importe"],
-         ((o.order_id, i.pk, i.inventory_product_id, i.quantity, i.equipment, i.unit_price, i.total)
+         ((o.order_id, i.pk, i.inventory_product_id, i.quantity, i.display_equipment, i.unit_price, i.total)
           for o in orders for i in o.quotation.equipment_items.all())),
         ("Costos extra", ["Folio", "Concepto", "Monto", "Fecha", "Categoría"],
          ((o.order_id, c.concepto, c.monto, local_datetime(c.created_at), c.get_categoria_display()) for o in orders for c in o.extra_costs.all())),

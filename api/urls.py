@@ -1,3 +1,4 @@
+from .inventory_grouping import InventoryColorView, InventoryGroupingPreviewView, InventoryGroupingConfirmView
 from .inventory_excel import InventoryExcelExportView, InventoryImportPreviewView, InventoryImportConfirmView
 from django.urls import path
 
@@ -64,6 +65,10 @@ urlpatterns = [
     path("inventory/export/excel/", InventoryExcelExportView.as_view(), name="inventory-export-excel"),
     path("inventory/import/preview/", InventoryImportPreviewView.as_view(), name="inventory-import-preview"),
     path("inventory/import/confirm/", InventoryImportConfirmView.as_view(), name="inventory-import-confirm"),
+    path("inventory/<int:product_id>/colors/", InventoryColorView.as_view(), name="inventory-colors"),
+    path("inventory/<int:product_id>/colors/<int:color_id>/", InventoryColorView.as_view(), name="inventory-color-detail"),
+    path("inventory/grouping/preview/", InventoryGroupingPreviewView.as_view(), name="inventory-grouping-preview"),
+    path("inventory/grouping/confirm/", InventoryGroupingConfirmView.as_view(), name="inventory-grouping-confirm"),
     path("inventory/", InventoryListCreateView.as_view(), name="inventory-list"),
     path("inventory/<int:product_id>/", InventoryDetailView.as_view(), name="inventory-detail"),
     path("quotations/", QuotationListCreateView.as_view(), name="quotation-list"),

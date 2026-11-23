@@ -430,7 +430,8 @@ class InventoryApiTests(AuthenticatedApiTestCase):
         )
 
         self.assertEqual(delete_response.status_code, 204)
-        self.assertEqual(InventoryProduct.objects.count(), 0)
+        self.assertEqual(InventoryProduct.objects.filter(is_active=True).count(), 0)
+        self.assertEqual(InventoryProduct.objects.count(), 1)
 
     def test_inventory_rejects_duplicate_name_case_insensitive(self):
         InventoryProduct.objects.create(

@@ -166,7 +166,7 @@ def build_note_like_cell_writes(
         writes.extend(
             [
                 number_cell(f"B{row_number}", item.quantity if item else None),
-                text_cell(f"C{row_number}", item.equipment if item else None),
+                text_cell(f"C{row_number}", item.display_equipment if item else None),
                 number_cell(f"I{row_number}", item.unit_price if item else None),
                 number_cell(f"J{row_number}", item.total if item else None),
             ],

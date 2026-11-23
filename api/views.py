@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections import defaultdict
 from datetime import date as calendar_date
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from .authentication import ExpiringTokenAuthentication, get_login_token
+from .inventory_analytics import InventoryAnalyticsResolver
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
@@ -669,33 +669,41 @@ class InventoryListCreateView(APIView):
         )
 
     def get_queryset(self):
-        return InventoryProduct.objects.all()
+        return InventoryProduct.objects.filter(is_active=True).prefetch_related("colors")
 
 
 class InventoryDetailView(APIView):
     permission_classes = [IsAdminUser]
 
+    @transaction.atomic
     def put(self, request, product_id: int):
-        inventory_item = self.get_object(product_id)
+        inventory_item = get_object_or_404(InventoryProduct.objects.select_for_update(), pk=product_id)
+        if inventory_item.canonical_product_id:
+            raise ValidationError({"errors": ["Este producto fue agrupado. Edita el producto principal; el alias histórico se conserva."]})
+        if not inventory_item.is_active:
+            raise NotFound("Este producto está inactivo.")
         serializer = InventoryItemSerializer(inventory_item, data=request.data)
         serializer.is_valid(raise_exception=True)
         updated_item = serializer.save()
 
         return Response(InventoryItemSerializer(updated_item).data)
 
+    @transaction.atomic
     def delete(self, request, product_id: int):
-        inventory_item = self.get_object(product_id)
-        inventory_item.delete()
+        inventory_item = get_object_or_404(InventoryProduct.objects.select_for_update(), pk=product_id, is_active=True)
+        inventory_item.is_active = False
+        inventory_item.save(update_fields=["is_active", "updated_at"])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def get_object(self, product_id: int) -> InventoryProduct:
-        return get_object_or_404(InventoryProduct, pk=product_id)
+        return get_object_or_404(InventoryProduct, pk=product_id, is_active=True)
 
 
 class QuotationListCreateView(APIView):
     def get(self, request):
         queryset = self.get_queryset()
-        payload = [build_quotation_record(quotation) for quotation in queryset]
+        resolver = InventoryAnalyticsResolver(load_colors=False)
+        payload = [build_quotation_record(quotation, resolver=resolver) for quotation in queryset]
         return Response(payload)
 
     def post(self, request):
@@ -726,7 +734,7 @@ class QuotationDetailView(APIView):
 
     def put(self, request, quotation_id: str):
         quotation = self.get_object(quotation_id)
-        serializer = QuotationNoteSerializer(data=request.data)
+        serializer = QuotationNoteSerializer(data=request.data, context={"quotation": quotation})
         serializer.is_valid(raise_exception=True)
         updated_quotation = update_quotation_from_note(quotation, serializer.validated_data)
 
@@ -880,7 +888,8 @@ class OrderImportView(APIView):
 
 class OrderListCreateView(APIView):
     def get(self, request):
-        payload = [build_order_record(order) for order in self.get_queryset()]
+        resolver = InventoryAnalyticsResolver(load_colors=False)
+        payload = [build_order_record(order, resolver=resolver) for order in self.get_queryset()]
         return Response(payload)
 
     def post(self, request):
@@ -915,7 +924,8 @@ class OrderListCreateView(APIView):
 
 class OrderArchiveListView(APIView):
     def get(self, request):
-        payload = [build_order_record(order) for order in self.get_queryset()]
+        resolver = InventoryAnalyticsResolver(load_colors=False)
+        payload = [build_order_record(order, resolver=resolver) for order in self.get_queryset()]
         return Response(payload)
 
     def get_queryset(self):
@@ -938,7 +948,7 @@ class OrderDetailView(APIView):
 
     def put(self, request, order_id: str):
         order = self.get_object(order_id)
-        serializer = QuotationNoteSerializer(data=request.data)
+        serializer = QuotationNoteSerializer(data=request.data, context={"quotation": order.quotation})
         serializer.is_valid(raise_exception=True)
         updated_order = update_order_from_note(order, serializer.validated_data)
 
@@ -1116,10 +1126,15 @@ class OrderAssignmentView(APIView):
         return Response(build_order_record(refreshed_order))
 
 
+def accounting_cache_key(year, today):
+    catalog_version = InventoryProduct.objects.order_by("-updated_at").values_list("updated_at", flat=True).first()
+    return f"accounting_overview:v4:{year}:{today.isoformat()}:{catalog_version}"
+
+
 def invalidate_order_accounting(order):
     today = timezone.localdate()
     year = (order.quotation.event_date or order.confirmed_at.date()).year
-    cache.delete_many([f"accounting_overview:v3:{value}:{today.isoformat()}" for value in (year, year + 1)])
+    cache.delete_many([accounting_cache_key(value, today) for value in (year, year + 1)])
 
 
 class OrderExtraCostsView(APIView):
@@ -1404,63 +1419,6 @@ class DashboardOverviewView(APIView):
         return Response(build_dashboard_overview(orders, quotations, delivery_range))
 
 
-def _normalize_product_key(name: str) -> str:
-    """Clave normalizada para agrupar variantes del mismo producto.
-
-    Aplica: minúsculas, sin acentos, espacios normalizados, singular en español.
-    'Sillas Acojinadas' y 'silla acojinada' producen la misma clave.
-    """
-    text = name.strip().lower()
-    # Quitar acentos (NFD → filtrar marcas diacríticas → NFC)
-    text = unicodedata.normalize("NFD", text)
-    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
-    # Normalizar espacios y guiones
-    text = re.sub(r"\s*[-–—]\s*", " - ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    # Singularizar cada palabra (reglas básicas del español)
-    words = []
-    vowels = set("aeiou")
-    for word in text.split():
-        if len(word) > 3 and word.endswith("es"):
-            stem = word[:-2]
-            # "manteles" → "mantel", "tenedores" → "tenedor" (stem termina en consonante)
-            if stem and stem[-1] not in vowels:
-                word = stem
-            else:
-                # "bases" → "base", "clases" → "clase"
-                word = word[:-1]
-        elif len(word) > 2 and word.endswith("s"):
-            # "sillas" → "silla", "mesas" → "mesa"
-            word = word[:-1]
-        words.append(word)
-    return " ".join(words)
-
-
-def _levenshtein_at_most(a: str, b: str, max_dist: int) -> bool:
-    """True si la distancia de edicion entre a y b es <= max_dist.
-
-    Corte temprano por longitud y por fila para que sea barato al comparar
-    muchos pares (solo se usa entre candidatos ya acotados a un top N).
-    """
-    if abs(len(a) - len(b)) > max_dist:
-        return False
-    if a == b:
-        return True
-
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        curr = [i] + [0] * len(b)
-        row_min = curr[0]
-        for j, cb in enumerate(b, 1):
-            cost = 0 if ca == cb else 1
-            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-            row_min = min(row_min, curr[j])
-        if row_min > max_dist:
-            return False
-        prev = curr
-    return prev[-1] <= max_dist
-
-
 class AccountingOverviewView(APIView):
     permission_classes = [IsAdminUser]
 
@@ -1482,7 +1440,7 @@ class AccountingOverviewView(APIView):
         except ValueError:
             selected_year = today.year
 
-        cache_key = f"accounting_overview:v3:{selected_year}:{today.isoformat()}"
+        cache_key = accounting_cache_key(selected_year, today)
         cached = cache.get(cache_key)
         if cached is not None:
             return Response(cached)
@@ -1556,80 +1514,32 @@ class AccountingOverviewView(APIView):
         ]
 
     def _build_top_products(self, year_orders: list):
-        qty_map: dict[str, int] = defaultdict(int)
-        rev_map: dict[str, float] = defaultdict(float)
-        # Votos para elegir el nombre de display más frecuente por grupo
-        name_votes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-
+        from .inventory_analytics import InventoryAnalyticsResolver
+        from .models import catalog_key
+        resolver = InventoryAnalyticsResolver(load_colors=False)
+        qty_map, rev_map = defaultdict(int), defaultdict(float)
+        name_votes = defaultdict(lambda: defaultdict(int))
+        notes = defaultdict(set)
+        products = {}
         for order in year_orders:
             for item in order.quotation.equipment_items.all():
                 raw = (item.equipment or "").strip()
-                if not raw:
+                product, _ = resolver.resolve(item)
+                if not raw and not product:
                     continue
-                key = _normalize_product_key(raw)
+                key = f"product:{product.pk}" if product else f"text:{catalog_key(raw)}"
+                if product:
+                    products[key] = product
+                    raw = product.name
                 qty_map[key] += item.quantity or 0
                 rev_map[key] += float(item.total or 0)
                 name_votes[key][raw] += 1
-
-        key_to_canonical = self._merge_similar_product_keys(qty_map)
-
-        merged_qty: dict[str, int] = defaultdict(int)
-        merged_rev: dict[str, float] = defaultdict(float)
-        merged_votes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        for key, canonical in key_to_canonical.items():
-            merged_qty[canonical] += qty_map[key]
-            merged_rev[canonical] += rev_map[key]
-            for raw, votes in name_votes[key].items():
-                merged_votes[canonical][raw] += votes
-
-        # Nombre de display = variante más usada en ese grupo (ya fusionado)
-        display = {
-            key: max(votes, key=votes.__getitem__)
-            for key, votes in merged_votes.items()
-        }
-
-        # Return 30 sorted by qty so the frontend can re-sort by revenue without missing items
-        top_keys = sorted(merged_qty, key=lambda k: merged_qty[k], reverse=True)[:30]
-        return [
-            {
-                "name": display[key],
-                "totalQty": merged_qty[key],
-                "totalRevenue": round(merged_rev[key], 2),
-            }
-            for key in top_keys
-        ]
-
-    def _merge_similar_product_keys(self, qty_map: dict) -> dict[str, str]:
-        """Mapea cada clave de producto a una clave canonica, fusionando
-        variantes casi-identicas por typos (espacio de mas, letra repetida).
-
-        Solo compara entre los productos con mas cantidad: es O(n^2) pero n
-        se acota para que sea barato en cada request. Las claves fuera de
-        ese grupo (cola larga, poco relevante para un top 30) se mapean a
-        si mismas sin comparar.
-        """
-        candidates = sorted(qty_map, key=lambda k: qty_map[k], reverse=True)[:150]
-
-        canonicals: list[str] = []
-        mapping: dict[str, str] = {}
-        for key in candidates:
-            stripped = key.replace(" ", "")
-            match = None
-            if len(stripped) >= 8:
-                max_dist = 1 if len(stripped) < 15 else 2
-                for canon in canonicals:
-                    if _levenshtein_at_most(stripped, canon.replace(" ", ""), max_dist):
-                        match = canon
-                        break
-            mapping[key] = match or key
-            if not match:
-                canonicals.append(key)
-
-        # Claves fuera del top de candidatos: sin fusionar, tal cual.
-        for key in qty_map:
-            mapping.setdefault(key, key)
-
-        return mapping
+                notes[key].add(order.quotation.pk)
+        top_keys = sorted(qty_map, key=qty_map.get, reverse=True)[:30]
+        return [{"name":max(name_votes[key], key=name_votes[key].__getitem__),
+                 "productId":products[key].pk if key in products else None,
+                 "totalQty":qty_map[key], "totalRevenue":round(rev_map[key], 2),
+                 "noteCount":len(notes[key])} for key in top_keys]
 
     def _build_top_clients(self, year_orders: list):
         from .models import normalize_text
@@ -1749,20 +1659,30 @@ class AccountingOverviewView(APIView):
         return any(kw in text for kw in cls._TEXTILE_SUBSTRINGS)
 
     def _build_top_colors(self, year_orders: list):
-        color_counts: dict[str, int] = defaultdict(int)
-
+        from .inventory_analytics import InventoryAnalyticsResolver
+        from .models import catalog_key
+        resolver = InventoryAnalyticsResolver()
+        color_counts = defaultdict(int)
+        color_names = {}
+        notes = defaultdict(set)
         for order in year_orders:
             for item in order.quotation.equipment_items.all():
-                equip = item.equipment or ""
-                if not self._is_manteleria(equip):
+                product, stored_color = resolver.resolve(item)
+                if stored_color:
+                    colors = [stored_color]
+                elif self._is_manteleria(item.equipment or ""):
+                    colors = self._extract_colors(item.equipment or "")
+                    if len(colors) != 1:
+                        continue
+                else:
                     continue
-                colors = self._extract_colors(equip)
-                qty = item.quantity or 1
                 for color in colors:
-                    color_counts[color] += qty
-
-        sorted_colors = sorted(color_counts.items(), key=lambda kv: kv[1], reverse=True)[:12]
-        return [{"color": color.capitalize(), "count": count} for color, count in sorted_colors]
+                    key = catalog_key(color)
+                    color_names.setdefault(key, color.capitalize())
+                    color_counts[key] += item.quantity or 0
+                    notes[key].add(order.quotation.pk)
+        sorted_colors = sorted(color_counts, key=color_counts.get, reverse=True)[:12]
+        return [{"color":color_names[key], "count":color_counts[key], "noteCount":len(notes[key])} for key in sorted_colors]
 
     def _build_summary(self, orders, today, selected_year: int):
         prev_year = selected_year - 1

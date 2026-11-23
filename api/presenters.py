@@ -69,9 +69,21 @@ def build_team_member(user) -> dict:
     }
 
 
-def build_quotation_note(quotation) -> dict:
+def canonical_item_metadata(item, resolver):
+    product = resolver.resolve_source(item)
+    if not product or not product.canonical_product_id or not product.canonical_color_id:
+        return {}
+    return {"canonicalProductId": product.canonical_product_id,
+            "canonicalColorId": product.canonical_color_id,
+            "canonicalColor": product.canonical_color.name,
+            "canonicalEquipment": product.canonical_product.name}
+
+
+def build_quotation_note(quotation, resolver=None) -> dict:
     balance_due = quotation.total_estimated - quotation.discount - quotation.advance_payment
 
+    from .inventory_analytics import InventoryAnalyticsResolver
+    resolver = resolver if resolver is not None else InventoryAnalyticsResolver(load_colors=False)
     equipment_items = [
         {
             "quantity": item.quantity,
@@ -79,6 +91,9 @@ def build_quotation_note(quotation) -> dict:
             "unitPrice": item.unit_price,
             "total": item.total,
             "productId": item.inventory_product_id,
+            "colorId": item.inventory_color_id,
+            "color": item.color,
+            **canonical_item_metadata(item, resolver),
         }
         for item in quotation.equipment_items.all()
     ]
@@ -117,13 +132,13 @@ def build_quotation_note(quotation) -> dict:
     }
 
 
-def build_quotation_record(quotation) -> dict:
+def build_quotation_record(quotation, resolver=None) -> dict:
     return {
         "quotationId": quotation.quotation_id,
         "clientName": quotation.client_name,
         "date": quotation.created_at.isoformat(),
         "totalEstimated": quotation.total_estimated,
-        "quotation": build_quotation_note(quotation),
+        "quotation": build_quotation_note(quotation, resolver=resolver),
     }
 
 
@@ -136,7 +151,7 @@ def build_extra_cost(cost: OrderExtraCost) -> dict:
     }
 
 
-def build_order_record(order) -> dict:
+def build_order_record(order, resolver=None) -> dict:
     quotation = order.quotation
 
     extra_costs_manager = getattr(order, "extra_costs", None)
@@ -170,7 +185,7 @@ def build_order_record(order) -> dict:
         "accountingRevenue": order.accounting_revenue,
         "totalExtraCosts": round(total_extra_costs, 2),
         "assignedDriver": build_driver_summary(order.assigned_driver),
-        "quotation": build_quotation_note(quotation),
+        "quotation": build_quotation_note(quotation, resolver=resolver),
     }
 
     workflow_events_manager = getattr(order, "workflow_events", None)
@@ -454,7 +469,7 @@ def build_driver_route_stop(order, run_stop: dict | None = None) -> dict:
     normalized_address = ", ".join(part for part in address_parts if part) or "Domicilio pendiente"
 
     items = [
-        {"quantity": item.quantity, "equipment": item.equipment}
+        {"quantity": item.quantity, "equipment": item.display_equipment}
         for item in quotation.equipment_items.all()
     ]
 
