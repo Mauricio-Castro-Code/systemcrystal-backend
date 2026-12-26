@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from .excel_exports import ExcelTemplateExportError, render_order_documents
 from .models import Order, SignedOrderNote
 from .note_signatures import SignatureSerializer, note_revision, signature_png
-from .permissions import IsChofer
+from .permissions import LogisticsEnabled, IsChofer
 from .services import update_order_statuses
 from .throttling import DatabaseRateThrottle
 
@@ -38,7 +38,7 @@ def driver_note(order):
 
 
 class DriverNotesView(APIView):
-    permission_classes = [IsChofer]
+    permission_classes = [LogisticsEnabled, IsChofer]
 
     def get(self, request):
         orders = assigned_notes(request.user).prefetch_related(
@@ -76,7 +76,7 @@ def render_note(order, signature=None):
 
 
 class DriverNotePdfView(APIView):
-    permission_classes = [IsChofer]
+    permission_classes = [LogisticsEnabled, IsChofer]
     throttle_classes = [DatabaseRateThrottle]
     throttle_scope = "document_export"
 
@@ -92,7 +92,7 @@ class DriverNotePdfView(APIView):
 
 
 class DriverSignatureView(APIView):
-    permission_classes = [IsChofer]
+    permission_classes = [LogisticsEnabled, IsChofer]
     throttle_classes = [DatabaseRateThrottle]
     throttle_scope = "document_export"
 

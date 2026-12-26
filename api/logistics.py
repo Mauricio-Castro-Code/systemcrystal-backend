@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 
 from .models import Order, Pickup, UserProfile, get_user_role
 from .note_signatures import note_revision
-from .permissions import IsAdminOrVentas, IsChofer
+from .permissions import LogisticsEnabled, IsAdminOrVentas, IsChofer
 from .services import assign_order_driver, update_order_statuses
 
 
@@ -65,7 +65,7 @@ class Assignment(serializers.Serializer):
 
 
 class LogisticsView(APIView):
-    permission_classes = [IsAdminOrVentas]
+    permission_classes = [LogisticsEnabled, IsAdminOrVentas]
 
     def get(self, request):
         rows = Order.objects.filter(
@@ -197,7 +197,7 @@ def settle(pickup, user, data, driver):
 
 
 class PickupView(APIView):
-    permission_classes = [IsAdminOrVentas | IsChofer]
+    permission_classes = [LogisticsEnabled, IsAdminOrVentas | IsChofer]
 
     @transaction.atomic
     def post(self, request, order_id):

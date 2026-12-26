@@ -175,6 +175,35 @@ class AuthenticatedApiTestCase(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {self.token.key}")
 
 
+class CustomerPickupTests(AuthenticatedApiTestCase):
+    def test_new_order_and_converted_quote_start_in_customer_pickup(self):
+        data = build_quotation_payload()
+        data["clientInfo"]["deliveryInstructions"] = "CLIENTE RECOGE Y ENTREGA"
+        order = self.client.post(reverse("order-list"), data, format="json")
+        self.assertEqual(order.data["operationalStatus"], "CLIENTE_ENTREGA")
+        self.assertIn("cliente-entrega", order.data["folderKeys"])
+        quote = self.client.post(reverse("quotation-list"), data, format="json")
+        self.client.post(reverse("quotation-confirm", args=[quote.data["quotationId"]]), {}, format="json")
+        self.assertEqual(Order.objects.filter(operational_status="CLIENTE_ENTREGA").count(), 2)
+        for record in Order.objects.all():
+            event = record.workflow_events.get(category="OPERATIONAL")
+            self.assertEqual(event.to_status, "CLIENTE_ENTREGA")
+
+    def test_edit_switches_delivery_method_without_reopening_a_delivery(self):
+        data = build_quotation_payload()
+        self.client.post(reverse("order-list"), data, format="json")
+        order = Order.objects.get()
+        url = reverse("order-detail", args=[order.order_id])
+        for text, expected in [("CLIENTE RECOGE Y ENTREGA", "CLIENTE_ENTREGA"), ("", "PROGRAMADA")]:
+            data["clientInfo"]["deliveryInstructions"] = text
+            result = self.client.put(url, data, format="json")
+            self.assertEqual(result.data["operationalStatus"], expected)
+        order.operational_status = "ENTREGADO"
+        order.save()
+        data["clientInfo"]["deliveryInstructions"] = "CLIENTE RECOGE Y ENTREGA"
+        self.assertEqual(self.client.put(url, data, format="json").data["operationalStatus"], "ENTREGADO")
+
+
 class QuotationWorkflowApiTests(AuthenticatedApiTestCase):
     def test_create_and_confirm_quotation(self):
         create_response = self.client.post(

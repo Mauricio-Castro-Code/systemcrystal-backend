@@ -61,7 +61,7 @@ from .models import (
     set_user_role,
 )
 from .note_import import NoteImportError, read_note_excel
-from .permissions import IsAdminOrVentas
+from .permissions import LogisticsEnabled, IsAdminOrVentas
 from .presenters import (
     build_dashboard_overview,
     build_order_record,
@@ -964,7 +964,7 @@ class OrderDetailView(APIView):
         order = self.get_object(order_id)
         serializer = QuotationNoteSerializer(data=request.data, context={"quotation": order.quotation})
         serializer.is_valid(raise_exception=True)
-        updated_order = update_order_from_note(order, serializer.validated_data)
+        updated_order = update_order_from_note(order, serializer.validated_data, changed_by=request.user)
 
         return Response(build_order_record(updated_order))
 
@@ -1105,7 +1105,7 @@ class OrderStatusUpdateView(APIView):
 class OrderAssignmentView(APIView):
     """Admin o ventas asigna/desasigna chofer y/o ubicación de Maps a una nota."""
 
-    permission_classes = [IsAdminOrVentas]
+    permission_classes = [LogisticsEnabled, IsAdminOrVentas]
 
     def post(self, request, order_id: str):
         order = get_object_or_404(get_order_base_queryset(), order_id=order_id)

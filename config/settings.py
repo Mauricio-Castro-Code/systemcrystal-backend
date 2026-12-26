@@ -298,3 +298,6 @@ SECURITY_RATE_LIMITS = {
     "bulk_export": [(5, 60), (max(1, get_int("BULK_EXPORT_DAILY_LIMIT", 20)), 86400)],
     "document_import": [(10, 60)],
 }
+
+# Driver workflows remain available on the separate logistica branch.
+LOGISTICS_ENABLED = False

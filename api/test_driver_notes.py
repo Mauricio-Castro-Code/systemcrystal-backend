@@ -1,3 +1,4 @@
+from django.test import override_settings
 from importlib import import_module
 from io import BytesIO
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from .models import Order, SignedOrderNote, UserProfile, set_user_role
 from .tests import build_quotation_payload
 
 
+@override_settings(LOGISTICS_ENABLED=True)
 class DriverNotesTests(APITestCase):
     def setUp(self):
         accounts = get_user_model().objects

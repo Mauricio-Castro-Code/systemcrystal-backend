@@ -447,6 +447,17 @@ def update_quotation_from_note(quotation: Quotation, note: dict) -> Quotation:
     return apply_note_to_quotation(quotation, note)
 
 
+def customer_pickup(quotation: Quotation) -> bool:
+    # Same saved marker used by the form to restore its delivery checkbox.
+    return quotation.delivery_instructions.strip().upper() == "CLIENTE RECOGE Y ENTREGA"
+
+
+def initial_operational_status(quotation: Quotation) -> str:
+    if customer_pickup(quotation):
+        return Order.OperationalStatus.CLIENTE_ENTREGA
+    return Order.OperationalStatus.PROGRAMADA
+
+
 @transaction.atomic
 def confirm_quotation_as_order(
     quotation: Quotation,
@@ -460,7 +471,7 @@ def confirm_quotation_as_order(
     order = Order.objects.filter(quotation=quotation).first()
 
     if order is None:
-        order = Order(quotation=quotation)
+        order = Order(quotation=quotation, operational_status=initial_operational_status(quotation))
         order.save(folio_strategy=folio_strategy, folio_value=folio_value)
         create_initial_order_workflow(order, changed_by)
         require_order_printing(order)
@@ -477,7 +488,7 @@ def create_order_from_note(
 ) -> Order:
     quotation = Quotation(status=Quotation.Status.CONFIRMED, client_name="")
     quotation = apply_note_to_quotation(quotation, note)
-    order = Order(quotation=quotation)
+    order = Order(quotation=quotation, operational_status=initial_operational_status(quotation))
     order.save(folio_strategy=folio_strategy, folio_value=folio_value)
     create_initial_order_workflow(order, changed_by)
     require_order_printing(order)
@@ -519,12 +530,20 @@ def create_order_from_imported_note(
 
 
 @transaction.atomic
-def update_order_from_note(order: Order, note: dict) -> Order:
+def update_order_from_note(order: Order, note: dict, *, changed_by=None) -> Order:
     retained_deposit = order.retained_deposit
     order = Order.objects.select_for_update().get(pk=order.pk)
     if note["logistics"]["securityDeposit"] < max(retained_deposit, order.retained_deposit):
         raise ValidationError({"securityDeposit": "El depósito no puede ser menor al monto retenido. Ajusta primero el registro de costos."})
+    was_pickup = customer_pickup(order.quotation)
     apply_note_to_quotation(order.quotation, note)
+    if (not order.is_cancelled and not order.office_closed
+            and order.operational_status in (Order.OperationalStatus.PROGRAMADA, Order.OperationalStatus.CLIENTE_ENTREGA)
+            and was_pickup != customer_pickup(order.quotation)):
+        update_order_statuses(
+            order, operational_status=initial_operational_status(order.quotation),
+            changed_by=changed_by, comment="Cambio de modalidad de entrega.",
+        )
     require_order_printing(order)
     return order
 

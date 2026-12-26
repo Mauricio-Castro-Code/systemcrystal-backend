@@ -1,3 +1,4 @@
+from django.test import override_settings
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 from django.utils import timezone
@@ -6,6 +7,7 @@ from .models import Order, Pickup, set_user_role, UserProfile
 from .tests import build_quotation_payload
 
 
+@override_settings(LOGISTICS_ENABLED=True)
 class LogisticsTests(APITestCase):
     def setUp(self):
         users = get_user_model().objects

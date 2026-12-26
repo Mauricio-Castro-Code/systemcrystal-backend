@@ -35,6 +35,16 @@ class SecurityRemediationTests(APITestCase):
         for path in ("my-route/add-order/", "my-route/optimize/", "0001-26/constraint/"):
             self.assertEqual(self.client.post("/api/orders/" + path, {}).status_code, 404)
 
+    def test_parked_logistics_blocks_office_and_driver(self):
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(reverse("logistics")).status_code, 403)
+        self.assertEqual(self.client.post(reverse("order-assign", args=["0001-26"]), {}).status_code, 403)
+        self.client.force_authenticate(self.driver)
+        self.assertEqual(self.client.get(reverse("driver-notes")).status_code, 403)
+        self.assertEqual(self.client.post(reverse("driver-signature", args=["0001-26"]), {}).status_code, 403)
+        self.assertEqual(self.client.post(reverse("pickup", args=["0001-26"]), {}).status_code, 403)
+
+    @override_settings(LOGISTICS_ENABLED=True)
     def test_office_can_reassign_order(self):
         order = self.create_order(self.other)
         office = get_user_model().objects.create_user(username='office')
@@ -62,7 +72,7 @@ class SecurityRemediationTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION='Token '+response.data['token'])
         self.assertEqual(self.client.get(reverse('api-me')).status_code, 200)
 
-    @override_settings(SECURITY_RATE_LIMITS={'document_export': [(2, 60)]})
+    @override_settings(LOGISTICS_ENABLED=True, SECURITY_RATE_LIMITS={'document_export': [(2, 60)]})
     def test_driver_pdf_limit_is_shared_after_cache_reset_and_scoped_to_user(self):
         self.client.force_authenticate(self.driver)
         url = reverse('driver-note-pdf', kwargs={'order_id': '0001-26'})
