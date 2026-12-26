@@ -917,6 +917,18 @@ class OrderListCreateView(APIView):
         return filter_orders_by_folder(orders, folder_key)
 
 
+class DeliveredOrdersView(APIView):
+    permission_classes = [IsAdminOrVentas]
+
+    def get(self, request):
+        # Check for deliveries without loading quotations or signed files.
+        folios = Order.objects.filter(
+            operational_status=Order.OperationalStatus.ENTREGADO,
+            is_cancelled=False, office_closed=False,
+        ).order_by().values_list("order_id", flat=True)
+        return Response(list(folios), headers={"Cache-Control": "private, no-store"})
+
+
 class OrderArchiveListView(APIView):
     def get(self, request):
         resolver = InventoryAnalyticsResolver(load_colors=False)

@@ -1,8 +1,11 @@
+from importlib import import_module
 from io import BytesIO
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
@@ -58,6 +61,68 @@ class DriverNotesTests(APITestCase):
         self.order.quotation.save()
         self.assertEqual(self.client.post(self.sign, self.payload, format="json").status_code, 409)
         self.assertFalse(SignedOrderNote.objects.exists())
+
+    @patch("api.driver_notes.render_note")
+    def test_signature_confirms_delivery_once_without_changing_billing(self, render):
+        render.return_value.pdf_bytes = b"%PDF"
+        render.return_value.excel_bytes = b"xlsx"
+        self.order.operational_status = "POR_RECOGER"
+        self.order.billing_status = "POR_COBRAR"
+        self.order.save()
+        deliveries = reverse("order-deliveries")
+        self.assertEqual(self.client.get(deliveries).status_code, 403)
+        self.assertEqual(self.client.post(self.sign, self.payload, format="json").status_code, 201)
+        self.assertEqual(self.client.post(self.sign, self.payload, format="json").status_code, 409)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.operational_status, "ENTREGADO")
+        self.assertEqual(self.order.billing_status, "POR_COBRAR")
+        event = self.order.workflow_events.get(category="OPERATIONAL", to_status="ENTREGADO")
+        self.assertEqual(event.from_status, "POR_RECOGER")
+        self.assertEqual(event.changed_by_id, self.driver.pk)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(deliveries).data, [self.order.order_id])
+        record = self.client.get(reverse("order-list")).data[0]
+        self.assertEqual(record["folderKeys"], ["entregado", "por-cobrar"])
+
+    @patch("api.driver_notes.update_order_statuses", side_effect=RuntimeError)
+    @patch("api.driver_notes.render_note")
+    def test_failed_delivery_rolls_back_signature(self, render, update):
+        render.return_value.pdf_bytes = b"%PDF"
+        render.return_value.excel_bytes = b"xlsx"
+        with self.assertRaises(RuntimeError):
+            self.client.post(self.sign, self.payload, format="json")
+        self.assertFalse(SignedOrderNote.objects.exists())
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.operational_status, "PROGRAMADA")
+
+    def test_backfill_respects_revision_and_later_manual_decisions(self):
+        migration = import_module("api.migrations.0024_confirm_signed_deliveries")
+
+        def backfill():
+            migration.confirm_signed_deliveries(apps, connection.schema_editor())
+            self.order.refresh_from_db()
+
+        signature = SignedOrderNote.objects.create(
+            order=self.order, driver=self.driver, revision="0" * 64,
+            received_by="Laura", pdf=b"pdf", excel=b"xlsx",
+        )
+        backfill()
+        self.assertEqual(self.order.operational_status, "PROGRAMADA")
+        signature.revision = self.note["revision"]
+        signature.save()
+        self.order.is_cancelled = True
+        self.order.save()
+        backfill()
+        self.assertEqual(self.order.operational_status, "PROGRAMADA")
+        self.order.is_cancelled = False
+        self.order.save()
+        backfill()
+        self.assertEqual(self.order.operational_status, "ENTREGADO")
+        from .services import update_order_statuses
+        update_order_statuses(self.order, operational_status="POR_RECOGER", changed_by=self.admin)
+        backfill()
+        self.assertEqual(self.order.operational_status, "POR_RECOGER")
+        self.assertEqual(self.order.workflow_events.filter(to_status="ENTREGADO").count(), 1)
 
     @patch("api.excel_exports._generate_pdf")
     def test_signature_in_excel_and_pdf_is_bound_to_revision(self, generate):

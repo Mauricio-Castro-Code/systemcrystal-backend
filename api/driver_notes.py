@@ -10,6 +10,7 @@ from .excel_exports import ExcelTemplateExportError, render_order_documents
 from .models import Order, SignedOrderNote
 from .note_signatures import SignatureSerializer, note_revision, signature_png
 from .permissions import IsChofer
+from .services import update_order_statuses
 from .throttling import DatabaseRateThrottle
 
 
@@ -103,6 +104,12 @@ class DriverSignatureView(APIView):
             SignedOrderNote.objects.create(
                 order=order, revision=revision, driver=request.user, received_by=data["name"],
                 excel=doc.excel_bytes, pdf=doc.pdf_bytes,
+            )
+            update_order_statuses(
+                order,
+                operational_status=Order.OperationalStatus.ENTREGADO,
+                changed_by=request.user,
+                comment="Entrega confirmada con la firma del cliente.",
             )
         return HttpResponse(doc.pdf_bytes, status=201, content_type="application/pdf",
                             headers={"Cache-Control": "private, no-store"})
