@@ -20,7 +20,7 @@ Backend inicial en Django para System Crystal, alineado con los modelos que hoy 
    ```
    El SSL queda forzado por default (`DB_SSL_REQUIRE=True`). Si dejas la URL vacia, el backend cae a SQLite local (`db.sqlite3`) para desarrollo.
 4. Genera una `DJANGO_SECRET_KEY` aleatoria de al menos 50 caracteres. El arranque en producción rechaza claves ausentes o inseguras. `DJANGO_DEBUG` ahora es `False` por defecto; para desarrollo local configura `DJANGO_DEBUG=True` y `DJANGO_SECURE_SSL_REDIRECT=False`.
-   Deja `REGISTRATION_ACCESS_KEY` vacía para deshabilitar el registro. Una clave válida permite crear administradores de Crystal. Usa un secreto nuevo y distinto por ambiente. Desde Gestión de usuarios, un administrador puede dar de alta perfiles de Ventas y Chofer.
+   Deja `REGISTRATION_ACCESS_KEY` vacía para deshabilitar el registro público, o configura una clave privada para crear usuarios de ventas. Los administradores se crean con `python manage.py createsuperuser` o desde Equipo con una sesión administradora.
 5. Corre `python3 manage.py migrate` y listo — Django crea las tablas en Supabase.
 6. Si quieres usar otra plantilla Excel, define `NOTE_EXCEL_TEMPLATE_PATH` y/o `QUOTATION_EXCEL_TEMPLATE_PATH`. Si los dejas vacios, el backend usa `templates/excel/Nota.xlsx`.
 

@@ -678,36 +678,3 @@ class SecurityRateBucket(models.Model):
     key = models.CharField(max_length=64, primary_key=True)
     count = models.PositiveIntegerField(default=0)
     expires_at = models.DateTimeField(db_index=True)
-
-
-class SignedOrderNote(models.Model):
-    """Snapshot de la nota aceptada. Una edición nunca reutiliza la firma."""
-    order = models.ForeignKey(Order, related_name="signed_notes", on_delete=models.CASCADE)
-    revision = models.CharField(max_length=64)
-    received_by = models.CharField(max_length=100)
-    driver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
-    signed_at = models.DateTimeField(auto_now_add=True)
-    excel = models.BinaryField()
-    pdf = models.BinaryField()
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=("order", "revision"), name="unique_signed_note_revision"),
-        ]
-
-
-class Pickup(TimestampedModel):
-    """Independent collection assignment and incident ledger, separate from rental billing."""
-    order = models.OneToOneField(Order, related_name="pickup", on_delete=models.PROTECT)
-    driver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT)
-    scheduled_for = models.DateField(null=True)
-    failed = models.BooleanField(default=False)
-    collected_at = models.DateTimeField(null=True)
-    issues = models.JSONField(default=list)
-    comment = models.CharField(max_length=600, blank=True)
-    authorized = models.DecimalField(max_digits=12, decimal_places=2, null=True)
-    paid = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    pay_at_office = models.BooleanField(default=False)
-    resolved = models.BooleanField(default=False)
-    history = models.JSONField(default=list)
-    version = models.PositiveIntegerField(default=0)

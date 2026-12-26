@@ -1,5 +1,3 @@
-from .logistics import LogisticsView, PickupView
-from .driver_notes import DriverNotesView, DriverNotePdfView, DriverSignatureView
 from .order_printing import OrderPrintQueueView, OrderPrintPostponeView
 from .inventory_grouping import InventoryColorView, InventoryGroupingPreviewView, InventoryGroupingConfirmView
 from .inventory_excel import InventoryExcelExportView, InventoryImportPreviewView, InventoryImportConfirmView
@@ -15,6 +13,9 @@ from .views import (
     ClientListView,
     CurrentSessionView,
     DashboardOverviewView,
+    DriverRouteAddOrderView,
+    DriverRouteOptimizeView,
+    DriverRouteView,
     FreightZoneDetailView,
     FreightZoneListCreateView,
     HealthCheckView,
@@ -33,11 +34,11 @@ from .views import (
     OrderExtraCostsView,
     OrderFolioOptionsView,
     OrderImportView,
-    DeliveredOrdersView,
     OrderListCreateView,
     OrderPdfExportView,
     OrderPrintStatusView,
     OrderRenameView,
+    OrderRouteConstraintView,
     OrderStatusUpdateView,
     QuotationConfirmView,
     QuotationDetailView,
@@ -50,8 +51,6 @@ from .views import (
 )
 
 urlpatterns = [
-    path("logistics/", LogisticsView.as_view(), name="logistics"),
-    path("logistics/<str:order_id>/", PickupView.as_view(), name="pickup"),
     path("health/", HealthCheckView.as_view(), name="health-check"),
     path("auth/login/", LoginView.as_view(), name="api-login"),
     path("auth/register/", RegisterView.as_view(), name="api-register"),
@@ -99,20 +98,20 @@ urlpatterns = [
         QuotationConfirmView.as_view(),
         name="quotation-confirm",
     ),
-    path("driver/notes/", DriverNotesView.as_view(), name="driver-notes"),
-    path("driver/notes/<str:order_id>/pdf/", DriverNotePdfView.as_view(), name="driver-note-pdf"),
-    path("driver/notes/<str:order_id>/signature/", DriverSignatureView.as_view(), name="driver-signature"),
     path("orders/", OrderListCreateView.as_view(), name="order-list"),
-    path("orders/deliveries/", DeliveredOrdersView.as_view(), name="order-deliveries"),
     path("orders/export/excel/", ActiveOrdersExportView.as_view(), name="active-orders-export-excel"),
     path("orders/archive/export/excel/", ArchivedOrdersExportView.as_view(), name="archived-orders-export-excel"),
     path("orders/folio-options/", OrderFolioOptionsView.as_view(), name="order-folio-options"),
     path("orders/import/", OrderImportView.as_view(), name="order-import"),
+    path("orders/my-route/", DriverRouteView.as_view(), name="order-my-route"),
+    path("orders/my-route/optimize/", DriverRouteOptimizeView.as_view(), name="order-my-route-optimize"),
+    path("orders/my-route/add-order/", DriverRouteAddOrderView.as_view(), name="order-my-route-add-order"),
     path("orders/print-queue/", OrderPrintQueueView.as_view(), name="order-print-queue"),
     path("orders/<str:order_id>/print-postpone/", OrderPrintPostponeView.as_view(), name="order-print-postpone"),
     path("orders/archive/", OrderArchiveListView.as_view(), name="order-archive-list"),
     path("orders/bulk-update-status/", OrderBulkStatusUpdateView.as_view(), name="order-bulk-status-update"),
     path("orders/<str:order_id>/status/", OrderStatusUpdateView.as_view(), name="order-status-update"),
+    path("orders/<str:order_id>/constraint/", OrderRouteConstraintView.as_view(), name="order-route-constraint"),
     path("orders/<str:order_id>/export/xls/", OrderExcelExportView.as_view(), name="order-export-xls"),
     path("orders/<str:order_id>/export/excel/", OrderExcelExportView.as_view(), name="order-export-excel"),
     path("orders/<str:order_id>/export/pdf/", OrderPdfExportView.as_view(), name="order-export-pdf"),
