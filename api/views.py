@@ -332,6 +332,7 @@ class RegisterView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
+    @transaction.atomic
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -358,8 +359,9 @@ class RegisterView(APIView):
             email=email,
             password=password,
             first_name=build_name_from_email(email),
-            is_staff=False,
+            is_staff=True,
         )
+        set_user_role(user, UserProfile.Role.ADMIN)
         token = Token.objects.create(user=user)
 
         return Response(
@@ -404,6 +406,7 @@ class TeamMemberListCreateView(APIView):
         )
         return Response([build_team_member(user) for user in users])
 
+    @transaction.atomic
     def post(self, request):
         serializer = TeamMemberCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

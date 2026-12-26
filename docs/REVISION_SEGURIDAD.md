@@ -8,7 +8,7 @@ modificó la base de datos de Supabase ni el contenido de `.env` durante la revi
 
 | Prioridad | Problema encontrado | Corrección |
 | --- | --- | --- |
-| Alta | Registro anónimo con clave predeterminada y opción de crear administradores | Se eliminó la clave predeterminada. Sin clave configurada el registro se rechaza; solo crea ventas. Se retiró el selector de administrador de la pantalla de registro. |
+| Alta | Registro anónimo con clave predeterminada y opción de crear administradores | Se eliminó la clave predeterminada. Sin clave configurada se rechaza el registro. Con una clave privada válida se crea un administrador. El servidor rechaza la selección de perfil en el registro. |
 | Alta | Un chofer podía saltarse restricciones usando endpoints generales, incluida la actualización masiva de cobros | Permiso predeterminado de ventas/administrador. Sesión y operaciones propias del chofer mantienen permisos explícitos. |
 | Alta | El servidor solicitaba cualquier URL guardada como enlace de Maps y seguía sus redirecciones | Lista exacta de dominios HTTPS permitidos, validación de cada salto, límite de redirecciones y cierre de respuestas sin descargar sus cuerpos. También se validan enlaces al guardarlos y presentarlos. |
 | Alta | Dependencias con avisos de seguridad y Django sin soporte | Django 5.2.17 LTS, REST Framework 3.17.2, Pillow 12.3.0; Angular 21.2.23, herramientas Angular 21.2.24 y Vitest 4.1.11. Lockfile regenerado y verificado. |
@@ -54,7 +54,7 @@ La resolución de dependencias de npm 10 fallaba en `edgesOut`; se resolvió con
 
 1. Configurar una `DJANGO_SECRET_KEY` aleatoria fuerte. Revisar `.env.example` y el README del backend. Para desarrollo usar explícitamente `DJANGO_DEBUG=True` y desactivar la redirección HTTPS si se utiliza HTTP local.
 2. Configurar `DJANGO_TRUST_PROXY_SSL_HEADER=True` únicamente cuando el proxy confiable reescriba `X-Forwarded-Proto`. Sin esa configuración, la terminación TLS en un proxy puede causar redirecciones repetidas. Configurar también `DJANGO_NUM_PROXIES` según el número real de proxies confiables.
-3. Dejar `REGISTRATION_ACCESS_KEY` vacía para cerrar el registro o asignar una clave privada nueva. Crear el primer administrador con `createsuperuser`; la interfaz pública ya no concede ese rol.
+3. Dejar `REGISTRATION_ACCESS_KEY` vacía para cerrar el registro o asignar una clave privada nueva antes de habilitarlo en cada ambiente. Quien conozca la clave podrá registrar administradores. Ventas y Chofer se crean en Gestión de usuarios.
 4. Si alguna imagen anterior se construyó con `.env` en el contexto, revisar las imágenes y rotar las credenciales que contuvieran. Revisar también si existen cuentas demo o administradores creados por el registro anterior. No se inspeccionaron cuentas ni secretos de producción.
 5. Establecer rate limiting en proxy/WAF y caché compartida. La caché local actual tiene contadores por proceso; los dos workers de Gunicorn no comparten esos contadores. Considerar límites específicos para optimización de rutas y exportación de documentos.
 6. Probar en staging PostgreSQL, Docker, login/roles, importación/exportación real con LibreOffice y enlaces Maps antes de publicar.

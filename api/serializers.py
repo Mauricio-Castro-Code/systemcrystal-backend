@@ -15,6 +15,7 @@ from .models import (
     Order,
     OrderRouteConstraint,
     UserProfile,
+    get_user_role,
     normalize_text,
 )
 
@@ -51,7 +52,11 @@ class RegisterSerializer(PasswordValidationMixin, serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(min_length=8, trim_whitespace=False, write_only=True)
     registrationKey = serializers.CharField(min_length=6, trim_whitespace=True, write_only=True)
-    role = serializers.ChoiceField(choices=["ventas"], default="ventas")
+
+    def validate(self, attrs):
+        if "role" in self.initial_data:
+            raise serializers.ValidationError({"role": "El registro con clave no admite elegir perfil."})
+        return super().validate(attrs)
 
 
 class TeamMemberCreateSerializer(PasswordValidationMixin, serializers.Serializer):
@@ -59,7 +64,7 @@ class TeamMemberCreateSerializer(PasswordValidationMixin, serializers.Serializer
     email = serializers.EmailField()
     password = serializers.CharField(min_length=8, trim_whitespace=False, write_only=True)
     role = serializers.ChoiceField(
-        choices=UserProfile.Role.choices,
+        choices=(UserProfile.Role.VENTAS, UserProfile.Role.CHOFER),
         default=UserProfile.Role.VENTAS,
     )
 
@@ -75,6 +80,11 @@ class TeamMemberUpdateSerializer(PasswordValidationMixin, serializers.Serializer
         required=False,
         allow_blank=True,
     )
+
+    def validate_role(self, role):
+        if role == UserProfile.Role.ADMIN and get_user_role(self.instance) != role:
+            raise serializers.ValidationError("Los administradores se registran con clave.")
+        return role
 
 
 class InventoryItemSerializer(serializers.ModelSerializer):
