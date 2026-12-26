@@ -1,3 +1,4 @@
+from .logistics import LogisticsView, PickupView
 from .driver_notes import DriverNotesView, DriverNotePdfView, DriverSignatureView
 from .order_printing import OrderPrintQueueView, OrderPrintPostponeView
 from .inventory_grouping import InventoryColorView, InventoryGroupingPreviewView, InventoryGroupingConfirmView
@@ -49,6 +50,8 @@ from .views import (
 )
 
 urlpatterns = [
+    path("logistics/", LogisticsView.as_view(), name="logistics"),
+    path("logistics/<str:order_id>/", PickupView.as_view(), name="pickup"),
     path("health/", HealthCheckView.as_view(), name="health-check"),
     path("auth/login/", LoginView.as_view(), name="api-login"),
     path("auth/register/", RegisterView.as_view(), name="api-register"),

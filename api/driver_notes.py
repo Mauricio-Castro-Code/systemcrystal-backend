@@ -1,5 +1,6 @@
 from django.db import transaction
-from django.db.models import F, Prefetch
+from django.db.models import F, Prefetch, Q
+from .logistics import driver_pickups
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import APIException, ValidationError
@@ -43,12 +44,22 @@ class DriverNotesView(APIView):
         orders = assigned_notes(request.user).prefetch_related(
             Prefetch("signed_notes", queryset=SignedOrderNote.objects.only("order_id", "revision")),
         ).order_by(F("quotation__delivery_date").asc(nulls_last=True), "order_id")
+        if request.query_params.get('services') == '1':
+            notes = [dict(driver_note(o), deliveryDate=o.quotation.delivery_date,
+                          delivered=o.operational_status == 'ENTREGADO') for o in orders]
+            notes.extend(driver_pickups(request.user))
+            return Response(notes, headers={"Cache-Control": "private, no-store"})
         return Response([driver_note(order) for order in orders],
                         headers={"Cache-Control": "private, no-store"})
 
 
-def assigned_version(user, order_id, revision, *, lock=False):
+def assigned_version(user, order_id, revision, *, lock=False, viewing=False):
     query = assigned_notes(user)
+    if viewing:
+        query = Order.objects.select_related('quotation').filter(
+            Q(assigned_driver=user) | Q(pickup__driver=user),
+            is_cancelled=False, office_closed=False,
+        ).exclude(operational_status='RECOGIDO')
     if lock:
         query = query.select_for_update()
     order = get_object_or_404(query, order_id=order_id)
@@ -71,9 +82,9 @@ class DriverNotePdfView(APIView):
 
     def get(self, request, order_id):
         revision = request.query_params.get("revision")
-        order = assigned_version(request.user, order_id, revision)
+        order = assigned_version(request.user, order_id, revision, viewing=True)
         doc = render_note(order)
-        assigned_version(request.user, order_id, revision)
+        assigned_version(request.user, order_id, revision, viewing=True)
         response = HttpResponse(doc.pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = f'inline; filename="{doc.pdf_filename}"'
         response["Cache-Control"] = "private, no-store"

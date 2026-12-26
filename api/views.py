@@ -489,6 +489,8 @@ class TeamMemberDetailView(APIView):
         if get_user_role(user) == UserProfile.Role.ADMIN:
             raise ValidationError("No puedes eliminar a otro administrador.")
 
+        if user.pickup_set.exists():
+            raise ValidationError("Este chofer tiene recolecciones. Desactiva su cuenta para conservar el historial.")
         user.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -921,6 +923,11 @@ class DeliveredOrdersView(APIView):
     permission_classes = [IsAdminOrVentas]
 
     def get(self, request):
+        # Pickup removes a note from the active board even if both steps happened between polls.
+        if request.query_params.get('sync') == '1':
+            states = Order.objects.exclude(operational_status='RECOGIDO').order_by().values_list(
+                'order_id', 'operational_status')
+            return Response(dict(states), headers={'Cache-Control': 'private, no-store'})
         # Check for deliveries without loading quotations or signed files.
         folios = Order.objects.filter(
             operational_status=Order.OperationalStatus.ENTREGADO,

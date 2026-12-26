@@ -531,6 +531,10 @@ def update_order_from_note(order: Order, note: dict) -> Order:
 
 @transaction.atomic
 def delete_order_and_quotation(order: Order) -> None:
+    if hasattr(order, 'pickup'):
+        if order.pickup.collected_at or order.pickup.failed:
+            raise ValidationError("La nota tiene un historial de recolección.")
+        order.pickup.delete()
     quotation = order.quotation
     order.delete()
     quotation.delete()

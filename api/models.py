@@ -694,3 +694,20 @@ class SignedOrderNote(models.Model):
         constraints = [
             models.UniqueConstraint(fields=("order", "revision"), name="unique_signed_note_revision"),
         ]
+
+
+class Pickup(TimestampedModel):
+    """Independent collection assignment and incident ledger, separate from rental billing."""
+    order = models.OneToOneField(Order, related_name="pickup", on_delete=models.PROTECT)
+    driver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT)
+    scheduled_for = models.DateField(null=True)
+    failed = models.BooleanField(default=False)
+    collected_at = models.DateTimeField(null=True)
+    issues = models.JSONField(default=list)
+    comment = models.CharField(max_length=600, blank=True)
+    authorized = models.DecimalField(max_digits=12, decimal_places=2, null=True)
+    paid = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    pay_at_office = models.BooleanField(default=False)
+    resolved = models.BooleanField(default=False)
+    history = models.JSONField(default=list)
+    version = models.PositiveIntegerField(default=0)
