@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from django.db.models import Prefetch
 from django.http import FileResponse
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
@@ -14,7 +15,8 @@ from .backups import (
     BACKUP_TIME_ZONE, BackupSnapshot, client_tables, save_tables, write_individual_note,
 )
 from .excel_exports import ExcelTemplateExportError
-from .models import Client, ClientAddress, Order
+from .models import Client, ClientAddress, Order, SignedOrderNote
+from .note_signatures import note_revision
 from .permissions import IsAdminOrVentas
 from .throttling import DatabaseRateThrottle
 
@@ -42,6 +44,11 @@ def notes_archive_response(orders, name):
                         folio += f"_{order.pk}"
                         filename = f"{folio}.xlsx"
                     used_names.add(filename.casefold())
+                    revision = note_revision(order)
+                    signed = next((s for s in order.signed_notes.all() if s.revision == revision), None)
+                    if signed:
+                        output.writestr(filename, bytes(signed.excel))
+                        continue
                     try:
                         write_individual_note(order, path, allow_tabular_fallback=False)
                     except ExcelTemplateExportError as error:
@@ -84,6 +91,7 @@ class ActiveOrdersExportView(APIView):
     def get(self, request):
         orders = Order.objects.select_related("quotation").prefetch_related(
             "quotation__equipment_items",
+            Prefetch("signed_notes", queryset=SignedOrderNote.objects.only("order_id", "revision")),
         ).order_by("pk")
         archived_status = {"operational_status": Order.OperationalStatus.RECOGIDO}
         orders = orders.filter(**archived_status) if self.archived else orders.exclude(**archived_status)

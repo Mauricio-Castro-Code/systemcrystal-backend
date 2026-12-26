@@ -118,7 +118,7 @@ class AccessSecurityTests(APITestCase):
                 response = getattr(self.client, method)(reverse(name, kwargs=kwargs), {}, format="json")
                 self.assertEqual(response.status_code, 403)
 
-    def test_driver_can_update_only_assigned_order(self):
+    def test_driver_cannot_change_status_even_on_assigned_order(self):
         self.client.force_authenticate(self.admin)
         created = self.client.post(reverse("order-list"), build_quotation_payload(), format="json")
         self.assertEqual(created.status_code, 201)
@@ -131,7 +131,7 @@ class AccessSecurityTests(APITestCase):
         order.assigned_driver = self.driver
         order.save(update_fields=["assigned_driver"])
         self.assertEqual(self.client.post(url, {"billingStatus": "COBRADO"}).status_code, 403)
-        self.assertEqual(self.client.post(url, {"operationalStatus": "ENTREGADO"}).status_code, 200)
+        self.assertEqual(self.client.post(url, {"operationalStatus": "ENTREGADO"}).status_code, 403)
 
     def test_password_change_revokes_token(self):
         token = Token.objects.create(user=self.driver)

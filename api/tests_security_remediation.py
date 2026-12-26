@@ -30,21 +30,10 @@ class SecurityRemediationTests(APITestCase):
         order.save(update_fields=['assigned_driver'])
         return order
 
-    def test_driver_cannot_take_another_drivers_order(self):
-        order = self.create_order(self.other)
+    def test_driver_cannot_self_assign_or_optimize(self):
         self.client.force_authenticate(self.driver)
-        response = self.client.post(reverse('order-my-route-add-order'), {'orderId': order.order_id})
-        self.assertEqual(response.status_code, 403)
-        order.refresh_from_db()
-        self.assertEqual(order.assigned_driver_id, self.other.pk)
-
-    def test_driver_can_take_unassigned_order(self):
-        order = self.create_order()
-        self.client.force_authenticate(self.driver)
-        response = self.client.post(reverse('order-my-route-add-order'), {'orderId': order.order_id})
-        self.assertEqual(response.status_code, 200)
-        order.refresh_from_db()
-        self.assertEqual(order.assigned_driver_id, self.driver.pk)
+        for path in ("my-route/add-order/", "my-route/optimize/", "0001-26/constraint/"):
+            self.assertEqual(self.client.post("/api/orders/" + path, {}).status_code, 404)
 
     def test_office_can_reassign_order(self):
         order = self.create_order(self.other)
@@ -73,15 +62,15 @@ class SecurityRemediationTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION='Token '+response.data['token'])
         self.assertEqual(self.client.get(reverse('api-me')).status_code, 200)
 
-    @override_settings(SECURITY_RATE_LIMITS={'route_optimize': [(2, 60)]})
-    def test_optimization_limit_is_shared_after_cache_reset_and_scoped_to_user(self):
+    @override_settings(SECURITY_RATE_LIMITS={'document_export': [(2, 60)]})
+    def test_driver_pdf_limit_is_shared_after_cache_reset_and_scoped_to_user(self):
         self.client.force_authenticate(self.driver)
-        url = reverse('order-my-route-optimize')
-        self.assertEqual(self.client.post(url, {}).status_code, 400)
+        url = reverse('driver-note-pdf', kwargs={'order_id': '0001-26'})
+        self.assertEqual(self.client.get(url).status_code, 404)
         cache.clear()
-        self.assertEqual(self.client.post(url, {}).status_code, 400)
-        response = self.client.post(url, {})
+        self.assertEqual(self.client.get(url).status_code, 404)
+        response = self.client.get(url)
         self.assertEqual(response.status_code, 429)
         self.assertIn('Retry-After', response)
         self.client.force_authenticate(self.other)
-        self.assertEqual(self.client.post(url, {}).status_code, 400)
+        self.assertEqual(self.client.get(url).status_code, 404)

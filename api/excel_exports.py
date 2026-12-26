@@ -18,6 +18,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .models import Order, Quotation
+from .note_signatures import add_signature, note_revision
 
 MAX_TEMPLATE_ITEMS = 21
 ITEM_START_ROW = 21
@@ -82,12 +83,20 @@ def render_quotation_documents(quotation: Quotation) -> GeneratedDocumentBundle:
     )
 
 
-def render_order_documents(order: Order) -> GeneratedDocumentBundle:
+def render_order_documents(order: Order, *, signature=None) -> GeneratedDocumentBundle:
+    if signature is None:
+        signed = order.signed_notes.filter(revision=note_revision(order)).first()
+        if signed:
+            stem = safe_document_stem(order.order_id)
+            return GeneratedDocumentBundle(
+                bytes(signed.excel), f"{stem}.xlsx", bytes(signed.pdf), f"{stem}.pdf",
+            )
     return render_note_like_documents(
         document_id=order.order_id,
         created_at=timezone.localtime(order.confirmed_at),
         quotation=order.quotation,
         template_path=settings.NOTE_EXCEL_TEMPLATE_PATH,
+        signature=signature,
     )
 
 
@@ -100,6 +109,7 @@ def render_note_like_documents(
     created_at: datetime,
     quotation: Quotation,
     template_path: Path,
+    signature: bytes | None = None,
 ) -> GeneratedDocumentBundle:
     normalized_template_path = Path(template_path)
 
@@ -119,6 +129,7 @@ def render_note_like_documents(
     return render_document_bundle(
         template_path=xlsx_template_path,
         output_stem=document_id,
+        signature=signature,
         cell_writes=cell_writes,
     )
 
@@ -260,22 +271,28 @@ def resolve_xlsx_template(template_path: Path) -> Path:
 # ── openpyxl-based rendering ───────────────────────────────────────────
 
 
+def safe_document_stem(document_id):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(document_id))[:100] or "documento"
+
+
 def render_document_bundle(
     *,
     template_path: Path,
     output_stem: str,
     cell_writes: list[DocumentCellWrite],
+    signature: bytes | None = None,
 ) -> GeneratedDocumentBundle:
     # Los folios heredados pueden contener separadores o comillas; nunca son rutas.
-    safe_stem = re.sub(r"[^A-Za-z0-9_-]", "_", str(output_stem))[:100] or "documento"
+    safe_stem = safe_document_stem(output_stem)
     with tempfile.TemporaryDirectory(prefix="crystal-documents-") as tmp:
         tmp_path = Path(tmp)
         excel_output_path = tmp_path / f"{safe_stem}.xlsx"
         pdf_output_path = tmp_path / f"{safe_stem}.pdf"
 
-        render_excel_file(template_path, excel_output_path, cell_writes)
-
-        _generate_pdf(excel_output_path, pdf_output_path, document_id=output_stem, cell_writes=cell_writes)
+        render_excel_file(template_path, excel_output_path, cell_writes, signature=signature)
+        # The text-only fallback cannot reproduce a client signature.
+        _generate_pdf(excel_output_path, pdf_output_path, document_id=output_stem,
+                      cell_writes=None if signature else cell_writes)
 
         if not pdf_output_path.exists():
             raise ExcelTemplateExportError(
@@ -292,6 +309,7 @@ def render_document_bundle(
 
 def render_excel_file(
     template_path: Path, output_path: Path, cell_writes: list[DocumentCellWrite],
+    *, signature: bytes | None = None,
 ) -> None:
     """Genera únicamente Excel, sin arrancar LibreOffice ni generar un PDF."""
     from openpyxl import load_workbook
@@ -301,12 +319,14 @@ def render_excel_file(
         workbook = load_workbook(str(template_path))
     try:
         worksheet = workbook.worksheets[0]
+        if signature and worksheet["I72"].value != "Nombre y Firma":
+            raise ExcelTemplateExportError("Revisa el espacio de firma de la plantilla.")
         _apply_page_setup(worksheet)
         _apply_cell_writes(worksheet, cell_writes)
         workbook.save(str(output_path))
     finally:
         workbook.close()
-    _restore_xlsx_media(template_path, output_path)
+    _restore_xlsx_media(template_path, output_path, signature=signature)
 
 
 def _apply_page_setup(ws) -> None:
@@ -384,7 +404,7 @@ _SHEET_DATA_PATTERN = re.compile(
 )
 
 
-def _restore_xlsx_media(template_path: Path, output_path: Path) -> None:
+def _restore_xlsx_media(template_path: Path, output_path: Path, *, signature=None) -> None:
     """
     Reconstruye el .xlsx final usando el TEMPLATE como base y trasplantando
     del output de openpyxl solo lo estrictamente necesario:
@@ -412,9 +432,16 @@ def _restore_xlsx_media(template_path: Path, output_path: Path) -> None:
             output_data: dict[str, bytes] = {
                 name: zout.read(name) for name in zout.namelist()
             }
-    except zipfile.BadZipFile:
+    except zipfile.BadZipFile as exc:
+        if signature:
+            raise ExcelTemplateExportError("No se pudo firmar la plantilla.") from exc
         return
 
+    if signature:
+        try:
+            add_signature(template_data, signature)
+        except ValueError as exc:
+            raise ExcelTemplateExportError(str(exc)) from exc
     if not template_data:
         return
 

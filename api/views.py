@@ -20,7 +20,6 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
-from django.utils.dateparse import parse_date
 from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import (
@@ -56,36 +55,30 @@ from .models import (
     Order,
     OrderExtraCost,
     Quotation,
-    RouteOptimizationRun,
     UserProfile,
     get_user_role,
     order_folio_options,
     set_user_role,
 )
 from .note_import import NoteImportError, read_note_excel
-from .permissions import IsAdminOrVentas, IsChofer
+from .permissions import IsAdminOrVentas
 from .presenters import (
     build_dashboard_overview,
-    build_driver_route,
-    build_driver_route_stop,
     build_order_record,
     build_quotation_record,
     build_team_member,
     build_user_session,
 )
-from .route_optimization import RouteEngineError
 from .serializers import (
     ClientAddressSerializer,
     ClientCreateSerializer,
     ClientUpdateSerializer,
-    DriverRouteAddOrderSerializer,
     InventoryItemSerializer,
     LoginSerializer,
     OrderAssignmentSerializer,
     OrderExtraCostSerializer,
     RetainedDepositSerializer,
     ExpenseCategorySerializer,
-    OrderRouteConstraintSerializer,
     OrderStatusUpdateSerializer,
     QuotationNoteSerializer,
     RegisterSerializer,
@@ -94,14 +87,11 @@ from .serializers import (
 )
 from .services import (
     assign_order_driver,
-    clear_order_route_constraint,
     confirm_quotation_as_order,
     create_order_from_imported_note,
     create_order_from_note,
     create_quotation_from_note,
     delete_order_and_quotation,
-    run_route_optimization,
-    set_order_route_constraint,
     update_order_from_note,
     update_order_statuses,
     update_quotation_from_note,
@@ -1071,15 +1061,7 @@ class OrderPdfExportView(APIView):
 
 
 class OrderStatusUpdateView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    # Estados operativos que un chofer puede fijar desde la calle.
-    CHOFER_ALLOWED_STATUSES = {
-        Order.OperationalStatus.EN_CAMINO,
-        Order.OperationalStatus.ENTREGADO,
-        Order.OperationalStatus.POR_RECOGER,
-        Order.OperationalStatus.RECOGIDO,
-    }
+    permission_classes = [IsAdminOrVentas]
 
     def post(self, request, order_id: str):
         order = get_object_or_404(get_order_base_queryset(), order_id=order_id)
@@ -1088,15 +1070,6 @@ class OrderStatusUpdateView(APIView):
 
         operational_status = serializer.validated_data.get("operationalStatus")
         billing_status = serializer.validated_data.get("billingStatus")
-
-        # Un chofer solo puede mover el estado operativo de SUS órdenes, nunca el cobro.
-        if get_user_role(request.user) == UserProfile.Role.CHOFER:
-            if order.assigned_driver_id != request.user.id:
-                raise PermissionDenied("Esta nota no está asignada a ti.")
-            if billing_status:
-                raise PermissionDenied("Un chofer no puede cambiar el estado de cobro.")
-            if operational_status and operational_status not in self.CHOFER_ALLOWED_STATUSES:
-                raise PermissionDenied("Estado operativo no permitido para chofer.")
 
         updated_order = update_order_statuses(
             order,
@@ -1221,172 +1194,6 @@ class OrderCloseRegistroView(APIView):
         order.save(update_fields=["office_closed"])
         refreshed_order = get_object_or_404(get_order_base_queryset(), pk=order.pk)
         return Response(build_order_record(refreshed_order))
-
-
-class DriverRouteView(APIView):
-    """Vista 'Mi Ruta' del chofer autenticado para una fecha (default hoy)."""
-
-    permission_classes = [IsChofer]
-
-    def get(self, request):
-        raw_date = (request.query_params.get("date") or "").strip()
-        date_filter = None
-        if raw_date:
-            date_filter = parse_date(raw_date)
-            if date_filter is None:
-                raise ValidationError({"date": "Formato de fecha inválido (YYYY-MM-DD)."})
-
-        base = get_order_base_queryset().select_related("route_constraint").filter(
-            assigned_driver_id=request.user.id,
-            is_cancelled=False,
-        )
-
-        if date_filter is not None:
-            # Vista de un día específico: solo las notas a entregar ese día.
-            orders = [o for o in base if o.quotation.delivery_date == date_filter]
-            route_date = date_filter
-        else:
-            # Vista por defecto: toda la carga pendiente del chofer (sin las recogidas).
-            orders = [
-                o for o in base if o.operational_status != Order.OperationalStatus.RECOGIDO
-            ]
-            route_date = timezone.localdate()
-
-        # Ordenamos por fecha de entrega (las sin fecha al final) para armar la ruta.
-        orders.sort(
-            key=lambda o: (o.quotation.delivery_date is None, o.quotation.delivery_date or route_date)
-        )
-
-        # Si ya se optimizó la ruta de este día, respetamos ese orden; los pedidos
-        # agregados después de la última optimización quedan al final (sin ETA todavía).
-        run = RouteOptimizationRun.objects.filter(
-            driver_id=request.user.id, route_date=route_date
-        ).first()
-        if run is not None:
-            sequence_by_order_id = {stop["orderId"]: stop["sequence"] for stop in run.stops}
-            unsequenced_rank = len(sequence_by_order_id) + 1
-            orders.sort(key=lambda o: sequence_by_order_id.get(o.order_id, unsequenced_rank))
-
-        return Response(build_driver_route(orders, route_date, run))
-
-
-class DriverRouteOptimizeView(APIView):
-    throttle_classes = [DatabaseRateThrottle]
-    throttle_scope = "route_optimize"
-
-    """Recalcula el orden de la ruta del chofer autenticado usando Google Maps + IA."""
-
-    permission_classes = [IsChofer]
-
-    def post(self, request):
-        route_date = timezone.localdate()
-        orders = list(
-            get_order_base_queryset()
-            .select_related("route_constraint")
-            .filter(
-                assigned_driver_id=request.user.id,
-                is_cancelled=False,
-            )
-            .exclude(operational_status=Order.OperationalStatus.RECOGIDO)
-        )
-
-        if not orders:
-            return Response(
-                {"detail": "No tienes pedidos pendientes para optimizar hoy."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        origin_lat, origin_lng = self._parse_origin(request.data)
-
-        try:
-            run = run_route_optimization(
-                request.user, route_date, orders, origin_lat=origin_lat, origin_lng=origin_lng
-            )
-        except RouteEngineError as error:
-            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
-
-        sequence_by_order_id = {stop["orderId"]: stop["sequence"] for stop in run.stops}
-        unsequenced_rank = len(sequence_by_order_id) + 1
-        orders.sort(key=lambda o: sequence_by_order_id.get(o.order_id, unsequenced_rank))
-
-        return Response(build_driver_route(orders, route_date, run))
-
-    @staticmethod
-    def _parse_origin(data) -> tuple[float | None, float | None]:
-        """Ubicación GPS opcional del chofer (capturada por el navegador).
-
-        Si falta o no es válida, se retorna (None, None) y el servicio cae de
-        vuelta a la dirección fija de la bodega -- nunca bloquea la optimización.
-        """
-        try:
-            raw_lat = data.get("originLat")
-            raw_lng = data.get("originLng")
-            if raw_lat is None or raw_lng is None:
-                return None, None
-            return float(raw_lat), float(raw_lng)
-        except (TypeError, ValueError):
-            return None, None
-
-
-class OrderRouteConstraintView(APIView):
-    throttle_classes = [DatabaseRateThrottle]
-    throttle_scope = "route_constraint"
-
-    """Restricción operativa que el chofer agrega a una de sus paradas."""
-
-    permission_classes = [IsChofer]
-
-    def _get_owned_order(self, request, order_id):
-        order = get_object_or_404(Order.objects.select_related("quotation"), order_id=order_id)
-        if order.assigned_driver_id != request.user.id:
-            raise PermissionDenied("Este pedido no está asignado a tu ruta.")
-        return order
-
-    def post(self, request, order_id):
-        order = self._get_owned_order(request, order_id)
-        serializer = OrderRouteConstraintSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        set_order_route_constraint(
-            order,
-            time_window_start=serializer.validated_data.get("timeWindowStart"),
-            time_window_end=serializer.validated_data.get("timeWindowEnd"),
-            priority=serializer.validated_data.get("priority"),
-            raw_note=serializer.validated_data.get("note", ""),
-            changed_by=request.user,
-        )
-
-        return Response(build_driver_route_stop(order))
-
-    def delete(self, request, order_id):
-        order = self._get_owned_order(request, order_id)
-        clear_order_route_constraint(order)
-        return Response(build_driver_route_stop(order))
-
-
-class DriverRouteAddOrderView(APIView):
-    throttle_classes = [DatabaseRateThrottle]
-    throttle_scope = "route_add"
-
-    """Permite al chofer agregar un pedido puntual (por folio exacto) a su jornada."""
-
-    permission_classes = [IsChofer]
-
-    @transaction.atomic
-    def post(self, request):
-        serializer = DriverRouteAddOrderSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        order_id = serializer.validated_data["orderId"]
-
-        order = get_object_or_404(Order.objects.select_for_update().select_related("quotation"), order_id=order_id)
-        if order.is_cancelled or order.operational_status == Order.OperationalStatus.RECOGIDO:
-            raise ValidationError("Ese pedido ya no está activo.")
-
-        if order.assigned_driver_id not in (None, request.user.pk):
-            raise PermissionDenied("Esta nota pertenece a otro chofer. Solicita la reasignación a oficina.")
-
-        assign_order_driver(order, driver=request.user, changed_by=request.user)
-        return Response(build_driver_route_stop(order))
 
 
 class OrderBulkStatusUpdateView(APIView):

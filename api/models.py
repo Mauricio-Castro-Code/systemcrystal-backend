@@ -678,3 +678,19 @@ class SecurityRateBucket(models.Model):
     key = models.CharField(max_length=64, primary_key=True)
     count = models.PositiveIntegerField(default=0)
     expires_at = models.DateTimeField(db_index=True)
+
+
+class SignedOrderNote(models.Model):
+    """Snapshot de la nota aceptada. Una edición nunca reutiliza la firma."""
+    order = models.ForeignKey(Order, related_name="signed_notes", on_delete=models.CASCADE)
+    revision = models.CharField(max_length=64)
+    received_by = models.CharField(max_length=100)
+    driver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    signed_at = models.DateTimeField(auto_now_add=True)
+    excel = models.BinaryField()
+    pdf = models.BinaryField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("order", "revision"), name="unique_signed_note_revision"),
+        ]
